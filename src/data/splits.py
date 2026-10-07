@@ -49,4 +49,13 @@ def build_splits(df: pd.DataFrame, group_column: str = "group_strict", val_fract
     looks like. Together they cover every row exactly once, and no value of
     `group_column` is on both sides.
     """
+    distinct_groups = df[group_column].drop_duplicates().sort_values()
+    rng = np.random.default_rng(seed)
+    rng.shuffle(distinct_groups.values)
+    val_groups = distinct_groups.iloc[:int(len(distinct_groups) * val_fraction)]
+    train_groups = distinct_groups[~distinct_groups.isin(val_groups)]
+    train_idx = df[df[group_column].isin(train_groups)].index
+    val_idx = df[df[group_column].isin(val_groups)].index
+    return train_idx, val_idx
+
     raise NotImplementedError("TASK 1: the grouped split")

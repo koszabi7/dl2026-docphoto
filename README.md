@@ -293,3 +293,64 @@ third of the photographs, on a 1 to 5 scale, from several raters each. The
 competition does not score them. Where people and the OCR engine disagree, and
 whether the disagreement is structured, is an open question on data you helped
 create.
+
+## Lab 4: a CNN from scratch
+
+All runs: `SmallCNN`, widths [8, 16, 32, 64], AdamW (decay on weights only), warmup then cosine, 8 epochs, CPU.
+Validation is the 380 photographs of the held-out strict unit. Every run is on W&B (project `dl2026-docphoto`).
+
+| run | config | val RMSE | train RMSE | s / epoch |
+|---|---|---|---|---|
+| constant (training mean) | | 0.236 | | |
+| gradient boosting, 7 features at 768 px (lab 3) | | 0.173 | | |
+| 256 px, stem 5x5 stride 2 | `lab4_small_cnn` | 0.2085 | 0.194 | 8 |
+| 768 px, stem 7x7 stride 4 | `lab4_cnn_768` | 0.1752 | 0.176 | 18 |
+| 768 px, seed 1 | `lab4_768_seed1` | 0.1793 | 0.169 | 22 |
+| 768 px, flip + shift | `lab4_768_safe` | 0.1732 | 0.184 | 19 |
+| 768 px, flip + shift + blur | `lab4_768_blur` | 0.2061 | 0.214 | 58 |
+
+Each row is one run, so only the seed 42 versus seed 1 pair shows the noise (see question 3).
+
+### The five questions
+
+**1. Nine times the pixels cost 2.4 times the compute. Where did the rest go?**
+Measured with `count_macs`: 59.9 M multiply-adds per image at 256 px and 141.9 M at 768 px, a factor of 2.37. The
+epoch time went from 8 s to 18 s (2.3x). Nine times the pixels were mostly absorbed by the stem: stride 4 instead of
+stride 2 divides the map by 16 instead of 4, so after the stem the map is 192 x 192 instead of 128 x 128, 2.25x
+more positions. Every later layer scales with that, not with the 9x. The 7 x 7 stem (49 instead of 25 weights per
+filter) adds the last bit. The parameters barely change (24,761 to 24,953). The price of resolution is paid in
+the first layer, where it is cheap.
+
+**2. Blur augmentation helps on ImageNet and hurts here. What is different about our label?**
+Our label is readability, and blur is what makes a page unreadable. A sharp photograph that is blurred keeps its
+high label, so the network is shown a blurred page with a "readable" target: a wrong example. Measured at 768 px:
+blur gave val RMSE 0.2061 against 0.1752 without augmentation (+0.031: it undoes the whole gain of 768 px, ending level with the 256 px run at 0.2085), and its train
+RMSE rose to 0.214, so it did not just hurt generalisation, it made the target harder to fit. On ImageNet the label
+("a dog") survives blur. Flip and shift keep the label and gave 0.1732 (see question 3 on whether that is a gain).
+
+**3. The same seed gave 0.181 and 0.179 on a GPU, 0.185 on a CPU. What do you report?**
+Not a single number and not the best epoch. My own spread: seed 42 gave 0.1752 and seed 1 gave 0.1793 (0.004
+apart, same config), and within one run the val RMSE moved between 0.175 and 0.188 over the last four epochs. I
+would report the mean and range over several seeds, the last epoch rather than the best one, and the device. Only two
+seeds were run, so I report 0.177 (range 0.175 to 0.179, n = 2) and no confidence interval. By the same
+reading, flip and shift (0.1732) is within noise of the unaugmented run (0.1752 and 0.1793): a tie. The blur difference (0.031) is
+about eight times the seed spread, so it is a real effect.
+
+**4. Gradient boosting and your CNN have the same RMSE. Which would you trust on a new phone, and why?**
+Same RMSE, different failures. The CNN at 768 px has a spread ratio of 0.68 (it compresses the predictions
+towards the mean) and a bias of +0.026 (too optimistic). The regression report shows the over-optimism at the low
+end (photographs predicted around 0.45 have a true mean of about 0.37), mostly on tables (median residual about
++0.06). Gradient boosting's spread ratio (0.92) and bias (-0.017) are the figures on the lab slides; I did not
+rerun it. On this evidence I would trust gradient boosting more on a new phone: it sees seven sharpness and
+exposure measurements that can be inspected and that should carry over to another camera, and it is better
+calibrated. The CNN learned from 1,461 photographs of a few cameras and could be fitting those. The evidence is thin:
+one split, 380 photographs, a difference of 0.002 in RMSE. The honest answer is that the two should be
+combined (lab 6) and tested on photographs from a phone that is in neither the training nor the validation data.
+
+**5. The network does not overfit. What should the next experiment change: regularisation or capacity?**
+Capacity (or training length). At 768 px train RMSE is 0.176 and val RMSE 0.175, so there is no gap to
+close with regularisation, and the training loss was still falling at epoch 8 (0.0347 to 0.0310 over the last three
+epochs). The seed 1 run shows the start of a gap (0.169 against 0.179), but it is of the size of the seed noise.
+Regularisation comes first in the lecture's order only after the curves separate, and they have not. The next run should
+change one thing: widths [16, 32, 64, 128] or 16 epochs, whichever is cheaper. Early stopping would then be chosen on
+held-out training units and not on this validation set.

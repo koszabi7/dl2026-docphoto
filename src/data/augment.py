@@ -28,7 +28,7 @@ comparison "with against without" would compare two things at once.
 from __future__ import annotations
 
 import torch
-import torch.nn.functional as F  # noqa: F401  (TASK 4 needs it)
+import torch.nn.functional as F
 from torchvision.transforms.v2 import functional as TF
 
 
@@ -46,7 +46,19 @@ def augment_safe(x: torch.Tensor, generator: torch.Generator, max_shift: int = 8
       Not `torch.roll`: it would wrap the right edge of the page round to the
       left and invent a sharp edge that is not in the photograph.
     """
-    raise NotImplementedError("TASK 4: flip and shift")
+    n, _, h, w = x.shape
+    flip = (torch.rand(n, generator=generator) < 0.5).to(x.device)
+    shift = torch.randint(-max_shift, max_shift + 1, (n, 2), generator=generator)
+    x = torch.where(flip.view(-1, 1, 1, 1), x.flip(-1), x)
+    if max_shift == 0:
+        return x.clone()
+    s = max_shift
+    padded = F.pad(x, (s, s, s, s), value=fill)
+    out = torch.empty_like(x)
+    for i in range(n):
+        dy, dx = int(shift[i, 0]), int(shift[i, 1])
+        out[i] = padded[i, :, s + dy:s + dy + h, s + dx:s + dx + w]
+    return out
 
 
 def augment_jitter(x: torch.Tensor, generator: torch.Generator, fill: float = 0.0) -> torch.Tensor:

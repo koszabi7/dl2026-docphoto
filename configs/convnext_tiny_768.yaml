@@ -1,0 +1,38 @@
+# Step 4: configs/resnet18_768.yaml (step 2, the last kept step) with ConvNeXt-tiny instead of ResNet-18.
+# A stronger ImageNet backbone (28 M weights, 7 x 7 depth-wise convolutions, LayerNorm instead of BatchNorm,
+# so batch 16 does not hurt its normalisation). Lab 6 trial at 768 px: 0.121 out-of-fold against 0.139.
+# grad_checkpoint only saves GPU memory (needed in full precision on a 16 GB T4); it does not change the result.
+# python -m src.train --fold 0 --config configs/convnext_tiny_768.yaml --out models/convnext_tiny_768
+
+seed: 42
+
+data:
+  raw: data/raw                  # train.csv, train/, test/, sample_submission.csv
+  work: data/work/reference      # resized copies, written by prepare.py (the same as the reference's)
+  cache_size: 1024               # long side of the resized copies
+  image_size: 768                # step 2: 768 px (step 1: 512)
+
+split:
+  column: group_strict           # never split at random: see the README
+  n_folds: 4                     # the 6 strict units of the training set in 4 folds
+
+model:
+  name: convnext_tiny            # step 4 (step 2: resnet18); also efficientnet_b0, resnet34, ...
+  pretrained: true               # false: the same network from random weights
+  freeze: none                   # none | trunk (only layer4 and the head learn) | backbone (only the head)
+  dropout: 0.0
+  grad_checkpoint: true          # recompute the trunk in the backward pass: less memory, same result
+
+train:
+  epochs: 12
+  batch_size: 16
+  lr: 3.0e-4                     # the head's learning rate (the reference: 2.0e-3)
+  backbone_lr: 1.0               # the backbone learns at lr x backbone_lr
+  weight_decay: 0.01             # the reference: 0.05
+  warmup: 0.1                    # fraction of the steps with a linearly rising learning rate
+  max_shift: 16                  # augmentation: mirror and shift only, never blur or brightness
+  amp: true                      # bfloat16 on a GPU that supports it; false on Kaggle's T4
+  num_workers: 4
+
+wandb:
+  project: snap-or-retake        # where train.py logs; WANDB_MODE in .env turns it offline or off

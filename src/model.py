@@ -11,6 +11,7 @@ from pathlib import Path
 
 import torch
 import torch.nn as nn
+from torch.utils.checkpoint import checkpoint
 from torchvision import models
 
 # lab 6: the statistics the ImageNet networks were trained with, per RGB channel
@@ -77,6 +78,9 @@ def split_backbone(arch: str, pretrained: bool) -> tuple[nn.Module, nn.Module, i
         trunk = nn.Sequential(net.conv1, net.bn1, net.relu, net.maxpool,
                               net.layer1, net.layer2, net.layer3)
         return trunk, net.layer4, net.fc.in_features
+    if arch.startswith(("efficientnet", "convnext")):
+        # `features` is a list of stages; the last stride-32 stages are the tail (lab 6, extra E3)
+        return net.features[:6], net.features[6:], net.classifier[-1].in_features
     raise ValueError(f"unknown backbone {arch!r}")
 
 
@@ -84,9 +88,14 @@ class PretrainedCNN(nn.Module):
     """An ImageNet network with its classifier replaced by lab 4's head: one logit."""
 
     def __init__(self, arch: str = "resnet18", pretrained: bool = True, freeze: str = "none",
-                 dropout: float = 0.0, prior: float = 0.5):
+                 dropout: float = 0.0, prior: float = 0.5, grad_checkpoint: bool = False):
         super().__init__()
         self.trunk, self.tail, width = split_backbone(arch, pretrained)
+        # Gradient checkpointing: while training, the trunk's activations are not kept for the
+        # backward pass but recomputed block by block. The same arithmetic (and the same random
+        # numbers for stochastic depth), much less GPU memory, about a third more time. Needed for
+        # ConvNeXt at 768 px in full precision on a 16 GB T4.
+        self.grad_checkpoint = grad_checkpoint
         self.drop = nn.Dropout(dropout)
         self.head = nn.Linear(2 * width, 1)
         self.register_buffer("rgb_mean", torch.tensor(IMAGENET_MEAN).view(1, 3, 1, 1))
@@ -111,9 +120,23 @@ class PretrainedCNN(nn.Module):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         # x: (N, 1, H, W) grey photographs in [0, 1], as Photos returns them
         x = (x.expand(-1, 3, -1, -1) - self.rgb_mean) / self.rgb_std
-        f = self.tail(self.trunk(x))
+        if self.grad_checkpoint and self.training and torch.is_grad_enabled():
+            for block in _blocks(self.trunk):
+                x = checkpoint(block, x, use_reentrant=False)
+            f = self.tail(x)
+        else:
+            f = self.tail(self.trunk(x))
         f = torch.cat([f.mean((2, 3)), f.amax((2, 3))], dim=1)
         return self.head(self.drop(f)).squeeze(1)
+
+
+def _blocks(module: nn.Module):
+    """The trunk as a flat list of blocks: each stage that is a Sequential is opened one level."""
+    for m in module.children():
+        if isinstance(m, nn.Sequential):
+            yield from m.children()
+        else:
+            yield m
 
 
 def build_model(cfg: dict, prior: float = 0.5, pretrained: bool = True) -> nn.Module:
@@ -124,7 +147,8 @@ def build_model(cfg: dict, prior: float = 0.5, pretrained: bool = True) -> nn.Mo
     if name == "smallcnn":
         return SmallCNN(m["widths"], m["stem_stride"], m["stem_kernel"], m["dropout"], prior)
     return PretrainedCNN(name, pretrained=pretrained and m.get("pretrained", True),
-                         freeze=m.get("freeze", "none"), dropout=m.get("dropout", 0.0), prior=prior)
+                         freeze=m.get("freeze", "none"), dropout=m.get("dropout", 0.0), prior=prior,
+                         grad_checkpoint=m.get("grad_checkpoint", False))
 
 
 def load_checkpoint(path: str | Path) -> tuple[nn.Module, dict]:

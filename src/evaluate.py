@@ -10,14 +10,24 @@ from src.loss import to_prediction
 
 
 @torch.no_grad()
-def predict(model: nn.Module, loader, amp: bool = True) -> np.ndarray:
-    """Usability in [0, 1] for every photograph of the loader, in order."""
+def predict(model: nn.Module, loader, amp: bool = True, tta: bool = False) -> np.ndarray:
+    """Usability in [0, 1] for every photograph of the loader, in order.
+
+    With `tta` (step 5), each photograph is also predicted mirrored left-right and the two
+    predictions are averaged. Mirroring is the one change training already showed the network
+    (src/data.py), so it does not change the label; the two views make partly independent
+    errors, and their mean has a smaller one. Each photograph is still predicted on its own.
+    """
     dev = device()
     model.to(dev).eval()
     out = []
     for x, _ in loader:
+        x = x.to(dev, non_blocking=True)
         with autocast(dev, amp):
-            out.append(to_prediction(model(x.to(dev, non_blocking=True))).cpu())
+            p = to_prediction(model(x))
+            if tta:
+                p = (p + to_prediction(model(x.flip(-1)))) / 2
+        out.append(p.cpu())
     return torch.cat(out).numpy()
 
 
